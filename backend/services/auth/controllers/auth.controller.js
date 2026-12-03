@@ -1,8 +1,38 @@
 import { getAuth } from "firebase-admin/auth"
 import { app } from "../config/firebase.js"
 import User from "../models/user.model.js"
-import { createConnection } from "mongoose"
 import redis from "../config/redis.js"
+
+const SESSION_TTL = 7 * 24 * 60 * 60
+
+const COST = {
+    chat: 1,
+    search: 5,
+    coding: 10,
+    pdf: 10,
+    ppt: 10,
+    vision: 10
+}
+
+const sessionPayload = (user) => JSON.stringify({
+    userId: user._id,
+    name: user.name,
+    email: user.email,
+    avatar: user.avatar,
+    plan: user.plan,
+    credits: user.credits,
+    totalCredits: user.totalCredits,
+    planExpiresAt: user.planExpiresAt
+})
+
+// Keeps the cached session (read by the gateway for /api/me) in sync with the DB.
+const refreshSession = async (user) => {
+    const sessionId = await redis.get(`user-session-${user._id}`)
+    if (!sessionId) return
+    const ttl = await redis.ttl(`session-${sessionId}`)
+    if (ttl <= 0) return
+    await redis.set(`session-${sessionId}`, sessionPayload(user), "EX", ttl)
+}
 
 export const login = async (req, res) => {
     try {
@@ -22,22 +52,8 @@ export const login = async (req, res) => {
         }
 
         const sessionId = crypto.randomUUID()
-        await redis.set(`user-session-${user?._id}`,
-            sessionId
-            , "EX", 7 * 24 * 60 * 60)
-        await redis.set(`session-${sessionId}`, JSON.stringify({
-            userId: user._id,
-            name: user.name,
-            email: user.email,
-            avatar: user.avatar,
-            plan: user.plan,
-            credits: user.credits,
-            totalCredits: user.totalCredits,
-            planExpiresAt: user.planExpiresAt
-        }), "EX", 7 * 24 * 60 * 60)
-
-
-
+        await redis.set(`user-session-${user._id}`, sessionId, "EX", SESSION_TTL)
+        await redis.set(`session-${sessionId}`, sessionPayload(user), "EX", SESSION_TTL)
 
         const isProduction = process.env.NODE_ENV === "production"
 
@@ -45,7 +61,7 @@ export const login = async (req, res) => {
             httpOnly: true,
             secure: isProduction,
             sameSite: isProduction ? "none" : "lax",
-            maxAge: 7 * 24 * 60 * 60 * 1000,
+            maxAge: SESSION_TTL * 1000,
             path: "/"
         })
 
@@ -91,18 +107,7 @@ export const updateUserPayment = async (req, res) => {
         user.planExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
         await user.save()
 
-        const sessionId = await redis.get(`user-session-${user?._id}`)
-        console.log("sessionId", sessionId)
-        await redis.set(`session-${sessionId}`, JSON.stringify({
-            userId: user._id,
-            name: user.name,
-            email: user.email,
-            avatar: user.avatar,
-            plan: user.plan,
-            credits: user.credits,
-            totalCredits: user.totalCredits,
-            planExpiresAt: user.planExpiresAt
-        }), "EX", 7 * 24 * 60 * 60)
+        await refreshSession(user)
 
         return res.status(200).json({ success: true })
 
@@ -112,54 +117,45 @@ export const updateUserPayment = async (req, res) => {
 }
 
 
+export const getCredits = async (req, res) => {
+    try {
+        const user = await User.findById(req.params.userId).select("credits totalCredits plan")
+        if (!user) {
+            return res.status(404).json({ message: "user not found" })
+        }
+        return res.status(200).json({
+            credits: user.credits,
+            totalCredits: user.totalCredits,
+            plan: user.plan,
+            cost: COST
+        })
+    } catch (error) {
+        return res.status(500).json({ message: `get credits error ${error}` })
+    }
+}
+
+
 export const deductCredits = async (req, res) => {
     try {
         const { userId, agent } = req.body
-        
-        const COST = {
+        const requiredCredits = COST[agent] || 1
 
-            chat: 1,
+        // Atomic check-and-decrement so concurrent requests can't overdraw.
+        const user = await User.findOneAndUpdate(
+            { _id: userId, credits: { $gte: requiredCredits } },
+            { $inc: { credits: -requiredCredits } },
+            { new: true }
+        )
 
-            search: 5,
-
-            coding: 10,
-
-            pdf: 10,
-
-            ppt: 10,
-
-            vision: 10
-
-        };
-
-        const user=await User.findById(userId)
-
-        if(!user){
-            return res.status(400).json({message:"user not found"})
+        if (!user) {
+            const exists = await User.exists({ _id: userId })
+            return res.status(400).json({ message: exists ? "Not enough credits." : "user not found" })
         }
 
-       const requiredCredits=COST[agent] || 1
-        if(user.credits<requiredCredits){
-         return res.status(400).json({message:"Not enough credits."})
-        }
-        user.credits-=requiredCredits
-        await user.save()
+        await refreshSession(user)
 
-       const sessionId = await redis.get(`user-session-${user?._id}`)
-        console.log("sessionId", sessionId)
-        await redis.set(`session-${sessionId}`, JSON.stringify({
-            userId: user._id,
-            name: user.name,
-            email: user.email,
-            avatar: user.avatar,
-            plan: user.plan,
-            credits: user.credits,
-            totalCredits: user.totalCredits,
-            planExpiresAt: user.planExpiresAt
-        }), "EX", 7 * 24 * 60 * 60)
-
-        return res.status(200).json({ success: true ,credits:user.credits})
+        return res.status(200).json({ success: true, credits: user.credits })
     } catch (error) {
- return res.status(500).json({ message: `deduct credits error ${error}` })
+        return res.status(500).json({ message: `deduct credits error ${error}` })
     }
 }

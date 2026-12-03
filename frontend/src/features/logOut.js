@@ -1,13 +1,17 @@
-import React from 'react'
 import api from '../../utils/axios'
+import { auth } from '../../utils/firebase'
 
 async function logOut() {
-try {
-    const {data}=await api.get("/api/auth/logout")
-    console.log(data)
-} catch (error) {
-    console.log(error)
-}
+    try {
+        await api.get("/api/auth/logout")
+    } catch (error) {
+        console.log(error)
+    }
+    try {
+        await auth?.signOut()
+    } catch (error) {
+        console.log(error)
+    }
 }
 
 export default logOut

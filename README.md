@@ -93,8 +93,9 @@
          ┌─────────────────┼─────────────────┐
          ▼                 ▼                 ▼
    ┌───────────┐    ┌───────────────┐    ┌───────────┐
-   │  MongoDB  │    │  Redis Cloud  │    │ AWS S3    │
-   │  (Atlas)  │    │  (redis.io)   │    │ (files)   │
+   │  MongoDB  │    │  Redis Cloud  │    │ GridFS    │
+   │  (Atlas)  │    │  (redis.io)   │    │ (files,   │
+   │           │    │               │    │  in Mongo)│
    └───────────┘    └───────────────┘    └───────────┘
 ```
 
@@ -162,7 +163,7 @@ flowchart TD
 | **PDF**            | PDF document generation                              | `pdfkit`                                                     |
 | **PPT**            | PowerPoint presentation generation                   | `pptxgenjs`                                                  |
 | **Vision**         | Image generation / creation                          | Google Generative AI                                         |
-| **PDF RAG**        | Upload & query PDF documents via RAG                 | `pdf-parse`, `@langchain/qdrant`, `@langchain/textsplitters` |
+| **PDF RAG**        | Upload & query PDF documents via RAG (follow-ups work) | `pdf-parse`, `@langchain/textsplitters`, embeddings in MongoDB |
 | **Image Analyzer** | Upload & analyze images                              | Multimodal LLM                                               |
 
 > The **Router** uses an LLM to classify user intent, or falls back to file MIME-type detection for uploaded files (PDF → `pdfRag`, images → `imageAnalyzer`). Users can also manually select an agent to bypass auto-routing. The **Search** agent pipes web results into **Chat** before responding.
@@ -205,7 +206,11 @@ flowchart TD
 - **MongoDB Atlas** account (or any MongoDB URI)
 - **Redis Cloud** account at [redis.io](https://redis.io) (free tier works)
 - **Firebase** project with Google sign-in enabled
-- **Razorpay** account (for billing features)
+- **Razorpay** account (for billing features — test mode is free)
+
+> Everything runs on free tiers: MongoDB Atlas M0 (data, generated files via GridFS, PDF embeddings), Redis Cloud free, Groq / Gemini free API keys, Tavily free plan, Pollinations (free image generation, no key). AWS S3 and Qdrant are no longer needed.
+
+> **INTERNAL_API_KEY** — generate one random secret (e.g. `node -e "console.log(crypto.randomUUID())"`) and use the same value in every backend service. It protects the service-to-service endpoints (credits, plan updates, saving messages).
 
 ### 1. Clone the repository
 
@@ -229,6 +234,7 @@ AGENT_SERVICE=http://localhost:8003
 BILLING_SERVICE=http://localhost:8004
 FRONTEND_URL="http://localhost:5173"
 REDIS_URL="redis://<username>:<password>@<host>:<port>"
+INTERNAL_API_KEY=<shared-random-secret>
 ```
 
 </details>
@@ -243,6 +249,7 @@ REDIS_URL="redis://<username>:<password>@<host>:<port>"
 FIREBASE_PROJECT_ID=<your-firebase-project-id>
 FIREBASE_CLIENT_EMAIL=<your-service-account-client-email>
 FIREBASE_PRIVATE_KEY="<your-service-account-private-key>"
+INTERNAL_API_KEY=<shared-random-secret>
 ```
 
 > Store the Firebase private key with `\n` in place of line breaks and keep it quoted. Do not commit this file.
@@ -256,6 +263,8 @@ FIREBASE_PRIVATE_KEY="<your-service-account-private-key>"
 PORT=8002
 MONGODB_URI=<your-mongodb-atlas-connection-string>
 REDIS_URL="redis://<username>:<password>@<host>:<port>"
+AGENT_SERVICE=http://localhost:8003   # optional: cleans up files/doc chunks of deleted chats
+INTERNAL_API_KEY=<shared-random-secret>
 ```
 
 </details>
@@ -269,15 +278,20 @@ MONGODB_URI=<your-mongodb-atlas-connection-string>
 REDIS_URL="redis://<username>:<password>@<host>:<port>"
 GOOGLE_API_KEY=<your-google-genai-key>
 GROQ_API_KEY=<your-groq-key>
-OPENROUTER_API_KEY=<your-openrouter-key>
 TAVILY_API_KEY=<your-tavily-key>
-QDRANT_URL=<your-qdrant-url>
-QDRANT_API_KEY=<your-qdrant-api-key>
-AWS_REGION=<your-aws-region>
-AWS_ACCESS_KEY_ID=<your-aws-key>
-AWS_SECRET_KEY=<your-aws-secret>
-AWS_BUCKET_NAME=<your-bucket-name>
+AUTH_SERVICE=http://localhost:8001
+CHAT_SERVICE=http://localhost:8002
+INTERNAL_API_KEY=<shared-random-secret>
+
+# Optional model settings (defaults shown)
+GROQ_MODEL=openai/gpt-oss-120b
+GEMINI_MODEL=gemini-2.5-flash
+CODING_PROVIDER=groq            # groq | gemini | openrouter
+OPENROUTER_MODEL=deepseek/deepseek-chat
+OPENROUTER_API_KEY=<only-if-CODING_PROVIDER=openrouter>
 ```
+
+> Generated PDFs, presentations and images are stored in MongoDB GridFS and served at `/api/agent/files/:id` (owner only, links never expire).
 
 </details>
 
@@ -289,6 +303,8 @@ PORT=8004
 MONGODB_URI=<your-mongodb-atlas-connection-string>
 RAZORPAY_KEY_ID=<your-razorpay-key>
 RAZORPAY_KEY_SECRET=<your-razorpay-secret>
+AUTH_SERVICE=http://localhost:8001
+INTERNAL_API_KEY=<shared-random-secret>
 ```
 
 </details>
@@ -404,17 +420,24 @@ Orqiva/
 
 ## 🔑 Key API Routes
 
-| Method | Endpoint              | Auth | Service | Description                   |
-| ------ | --------------------- | ---- | ------- | ----------------------------- |
-| POST   | `/api/auth/login`     | ✗    | Auth    | Firebase token → session      |
-| GET    | `/api/me`             | ✓    | Gateway | Get current user              |
-| GET    | `/api/chat/`          | ✓    | Chat    | List conversations            |
-| POST   | `/api/chat/`          | ✓    | Chat    | Create conversation           |
-| PUT    | `/api/chat/:id`       | ✓    | Chat    | Update conversation           |
-| GET    | `/api/chat/:id`       | ✓    | Chat    | Get messages                  |
-| POST   | `/api/agent/`         | ✓    | Agent   | Send message → agent pipeline |
-| POST   | `/api/billing/order`  | ✓    | Billing | Create Razorpay order         |
-| POST   | `/api/billing/verify` | ✓    | Billing | Verify payment                |
+| Method | Endpoint                                   | Auth | Service | Description                                   |
+| ------ | ------------------------------------------ | ---- | ------- | --------------------------------------------- |
+| POST   | `/api/auth/login`                          | ✗    | Auth    | Firebase token → session cookie               |
+| GET    | `/api/auth/logout`                         | ✗    | Auth    | Clear session                                 |
+| GET    | `/api/me`                                  | ✓    | Gateway | Current user (plan, credits)                  |
+| GET    | `/api/chat/get-conversations`              | ✓    | Chat    | List conversations (pinned first)             |
+| GET    | `/api/chat/create-conversation`            | ✓    | Chat    | Create conversation                           |
+| POST   | `/api/chat/update-conversation`            | ✓    | Chat    | Rename / pin (`{id, title?, pinned?}`)        |
+| GET    | `/api/chat/get-messages/:id`               | ✓    | Chat    | Messages of an owned conversation             |
+| DELETE | `/api/chat/delete-conversation/:id`        | ✓    | Chat    | Delete a conversation and its messages        |
+| DELETE | `/api/chat/delete-all-conversations`       | ✓    | Chat    | Delete all of the user's conversations        |
+| POST   | `/api/agent/chat`                          | ✓    | Agent   | Send message (multipart, optional `file`)     |
+| GET    | `/api/agent/files/:id`                     | ✓    | Agent   | Generated file (`?download=1` to download)    |
+| POST   | `/api/billing/create`                      | ✓    | Billing | Create Razorpay order                         |
+| POST   | `/api/billing/verify`                      | ✓    | Billing | Verify payment (idempotent)                   |
+| GET    | `/api/billing/history`                     | ✓    | Billing | Payment history                               |
+
+> Internal service-to-service endpoints (`/update-plan`, `/deduct-credits`, `/credits/:userId`, `/save-message`, agent `DELETE /conversation/:id`) are not reachable through the gateway and require the `x-internal-key` header.
 
 ---
 
@@ -426,9 +449,9 @@ Orqiva/
 | **Gateway**  | Express 5, express-http-proxy, cookie-parser, cors, morgan, ioredis                               |
 | **Auth**     | Express 5, Firebase Admin SDK, Mongoose, ioredis                                                  |
 | **Chat**     | Express 5, Mongoose                                                                                |
-| **Agent**    | Express 5, LangGraph, LangChain (Google GenAI, Groq, OpenRouter, Tavily, Qdrant), pdfkit, pptxgenjs, AWS S3 |
+| **Agent**    | Express 5, LangGraph, LangChain (Google GenAI, Groq, OpenRouter, Tavily), pdfkit, pptxgenjs, MongoDB GridFS |
 | **Billing**  | Express 5, Mongoose, Razorpay SDK                                                                  |
-| **Infra**    | MongoDB Atlas, Redis Cloud (redis.io), AWS S3                                                     |
+| **Infra**    | MongoDB Atlas (+ GridFS), Redis Cloud (redis.io)                                                  |
 
 ---
 
