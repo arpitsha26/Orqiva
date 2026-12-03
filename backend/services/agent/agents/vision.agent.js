@@ -1,7 +1,6 @@
 import { getModel } from "../config/llmModels.js"
 import axios from "axios"
-import { uploadToS3 } from "../utils/uploadToS3.js"
-import { getFromS3 } from "../utils/getFromS3.js"
+import { saveFile, fileUrl, downloadUrl } from "../utils/fileStore.js"
 import { deductCredits } from "../utils/deductCredits.js"
 import { checkAgentLimit } from "../config/agentLimit.js"
 export const visionAgent=async (state) => {
@@ -35,26 +34,31 @@ ${state.prompt}
 
         `)
 
-const prompt=res.content.trim()
+const prompt=String(res.content).trim().slice(0,1500)
 
-const imageUrl=`https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}`
+// Pollinations is a free image generation API (no key required).
+const imageUrl=`https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1024&nologo=true`
 
-const imageRes=await axios.get(imageUrl,{responseType:"arraybuffer"})
-await deductCredits(state.userId,"vision")
+const imageRes=await axios.get(imageUrl,{responseType:"arraybuffer",timeout:120000})
+const contentType=imageRes.headers["content-type"]?.startsWith("image/")?imageRes.headers["content-type"]:"image/png"
 const buffer=Buffer.from(imageRes.data)
-const filename=`image-${Date.now()}.png`
+const ext=contentType.split("/")[1]?.split(";")[0] || "png"
 
-await uploadToS3(filename,buffer,"image/png")
-const downloadUrl=await getFromS3(filename,24*60)
+const fileId=await saveFile({
+    buffer,
+    filename:`image-${Date.now()}.${ext}`,
+    contentType,
+    userId:state.userId,
+    conversationId:state.conversationId
+})
+await deductCredits(state.userId,"vision")
 
 return {
     ...state,
     aiResponse:`
-![Generated Image](${downloadUrl})
+![Generated Image](${fileUrl(fileId)})
 
-📥 [Download Image](${downloadUrl})
-
-⏳ Link expires in 10 minutes.`
+📥 [Download Image](${downloadUrl(fileId)})`
 }
     } catch (error) {
        console.log(error)
@@ -63,7 +67,4 @@ return {
             aiResponse:error?.data?.message || "failed to generate image"
         }
     }
-   
-
-
 }

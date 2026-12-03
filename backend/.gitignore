@@ -12,3 +12,6 @@ services/auth/serviceAccountKey.json
 
 
 
+
+# agent uploads (temporary)
+services/agent/temp/

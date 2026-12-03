@@ -1,11 +1,8 @@
 import api from "../../utils/axios"
 
-export const createConversation=async () => {
-    try {
-        const {data}=await api.get("/api/chat/create-conversation")
-        return data
-    } catch (error) {
-       console.log(error)
-       return []
-    }
+// Throws on failure: returning a placeholder here used to let the composer
+// send messages into a conversation that was never created.
+export const createConversation = async () => {
+    const { data } = await api.get("/api/chat/create-conversation")
+    return data
 }

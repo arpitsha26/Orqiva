@@ -17,11 +17,19 @@ const artifactSchema=new mongoose.Schema({
     _id:false
 })
 
+const attachmentSchema=new mongoose.Schema({
+    name:String,
+    mimetype:String
+},{
+    _id:false
+})
+
 
 const messageSchema=new mongoose.Schema({
     conversationId:{
         type:mongoose.Schema.Types.ObjectId,
-        ref:"Conversation"
+        ref:"Conversation",
+        index:true
     },
     role:{
         type:String,
@@ -29,7 +37,9 @@ const messageSchema=new mongoose.Schema({
     },
     content:String,
     images:[String],
-    artifacts:[artifactSchema]
+    artifacts:[artifactSchema],
+    agent:String,
+    attachment:attachmentSchema
 
 },{
     timestamps:true

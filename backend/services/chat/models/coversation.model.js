@@ -6,7 +6,12 @@ const conversationSchema=new mongoose.Schema({
         default:"New Chat"
     },
     userId:{
-        type:String
+        type:String,
+        index:true
+    },
+    pinned:{
+        type:Boolean,
+        default:false
     }
 },{
     timestamps:true

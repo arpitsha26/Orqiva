@@ -1,12 +1,7 @@
 import api from "../../utils/axios"
 
-export const verifyPayment=async (payload) => {
-    try {
-        const {data}=await api.post("/api/billing/verify",payload)
-        console.log(data)
-        return data
-    } catch (error) {
-        console.log(error)
-        return []
-    }
+// Throws on failure so the billing drawer can tell the user what happened.
+export const verifyPayment = async (payload) => {
+    const { data } = await api.post("/api/billing/verify", payload)
+    return data
 }

@@ -4,9 +4,13 @@ import { getModel } from "../config/llmModels.js"
 import fs from "fs/promises"
 import { deductCredits } from "../utils/deductCredits.js"
 import { checkAgentLimit } from "../config/agentLimit.js"
-export const imageAnalyzer =async (state) => {
-     await checkAgentLimit(state.userId,"image")
+export const imageAnalyzer = async (state) => {
     try {
+        await checkAgentLimit(state.userId, "image")
+        if (!state.file?.path) {
+            return { ...state, aiResponse: "Please attach an image to analyze." }
+        }
+
         const llm = await getModel("imageAnalyzer")
 
         const imageBuffer = await fs.readFile(state.file.path)
@@ -35,9 +39,9 @@ Rules:
                             text: state.prompt || "analyze the image"
                         },
                         {
-                            type:"image_url",
-                            "image_url":{
-                                url:`data:${state.file.mimetype};base64,${base64Image}`
+                            type: "image_url",
+                            "image_url": {
+                                url: `data:${state.file.mimetype};base64,${base64Image}`
                             }
                         }
                     ]
@@ -46,22 +50,19 @@ Rules:
             )
         ]
 
-const response=await llm.invoke(messages)
- await deductCredits(state.userId,"vision")
-return {
-    ...state,
-    aiResponse:response.content
-}
+        const response = await llm.invoke(messages)
+        await deductCredits(state.userId, "vision")
+        return {
+            ...state,
+            aiResponse: response.content
+        }
 
     } catch (error) {
-       console.log(error)
-         return {
+        console.log(error)
+        return {
             ...state,
-            aiResponse:error?.data?.message || "failed to analyze image"
-        
-}
+            aiResponse: error?.data?.message || "failed to analyze image"
+        }
     }
-    finally{
-      await fs.unlink(state.file.path)
-    }
+    // Temp upload cleanup happens in the controller.
 }

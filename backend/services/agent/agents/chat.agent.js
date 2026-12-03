@@ -14,7 +14,7 @@ export const chatAgent = async (state) => {
 
          const llm = await getModel("chat")
 
-    const history = await getMemory(state.conversationId)
+    const history = await getMemory(state.conversationId, state.userId)
 
    const searchContext=state.searchResults?`
    Web Search Results:
@@ -58,7 +58,11 @@ Answer the user using only the above search results.
         new SystemMessage(systemPrompt)
     ]
 
-    history.forEach(msg => {
+    // On a cold cache the history is loaded from the DB, which already contains this prompt.
+    const last = history[history.length - 1]
+    const pastMessages = (last?.role === "user" && last?.content === state.prompt) ? history.slice(0, -1) : history
+
+    pastMessages.forEach(msg => {
         if (msg.role == "user") {
             messages.push(new HumanMessage(msg.content))
         }

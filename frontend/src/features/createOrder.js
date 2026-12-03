@@ -1,12 +1,7 @@
 import api from "../../utils/axios"
 
-export const createOrder=async (plan) => {
-    try {
-        const {data}=await api.post("/api/billing/create",{plan})
-        console.log(data)
-        return data
-    } catch (error) {
-        console.log(error)
-        return []
-    }
+// Throws on failure so the billing drawer can show the error.
+export const createOrder = async (plan) => {
+    const { data } = await api.post("/api/billing/create", { plan })
+    return data
 }
